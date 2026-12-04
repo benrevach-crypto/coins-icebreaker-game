@@ -1,0 +1,1223 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>העמקת היכרות – משחק מטבעות</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;700;800;900&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Heebo', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .coin-glow {
+      box-shadow: 0 4px 14px 0 rgba(245, 158, 11, 0.25);
+    }
+    .fade-in {
+      animation: fadeIn 0.25s ease-in-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navbar -->
+  <header class="bg-slate-900 text-white shadow-md sticky top-0 z-40">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xl shadow">
+          🪙
+        </div>
+        <div>
+          <h1 class="font-extrabold text-lg leading-tight">העמקת היכרות – משחק מטבעות</h1>
+          <p id="header-subtitle" class="text-xs text-slate-300">סדנת היכרות ודינמיקה קבוצתית</p>
+        </div>
+      </div>
+
+      <div id="header-controls" class="flex items-center gap-2">
+        <button onclick="resetToHome()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+          מסך ראשי
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main id="app" class="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+    <!-- Dynamic Views Rendered Here -->
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-xl text-sm font-medium hidden z-50 transition-all"></div>
+
+  <script>
+    // ==========================================
+    // DEFAULT QUESTIONS (FROM SOURCE DOCUMENT)
+    // ==========================================
+    const DEFAULT_QUESTIONS = [
+      "מה שם החיבה שלו/ה?",
+      "איפה הוא/היא גר/ה?",
+      "האם יודע/ת לנגן בכלי נגינה, ואם כן איזה?",
+      "מה שם בן/בת הזוג?",
+      "מה העיסוק של בן/בת הזוג?",
+      "האם יש לו/ה בעלי חיים בבית? איזה?",
+      "מה המאכל האהוב עליו/ה?",
+      "מה המאכל השנוא עליו/ה?",
+      "זמר/ת או להקה אהוב/ה?",
+      "תחביב עיקרי?",
+      "אם לא היה/הייתה מפקד/ת בצה\"ל – במה היה/הייתה עוסק/ת היום?"
+    ];
+
+    // ==========================================
+    // APPLICATION STATE
+    // ==========================================
+    let state = {
+      view: 'home', // home | host-setup | player-join | player-play | host-judge | leaderboard | offline-setup | offline-play | offline-judge
+      roomCode: '',
+      questions: [...DEFAULT_QUESTIONS],
+      initialCoins: 15,
+      timerMinutes: 12,
+      timerSecondsLeft: 720,
+      timerRunning: false,
+      players: [], // { id, name, targetId, coins, answers: { [qIdx]: { text, boughtFromId } }, judged: { [qIdx]: 'correct' | 'wrong' | 'empty' } }
+      currentPlayerId: null,
+      currentQuestionIdx: 0,
+      sidebarOpen: false,
+      judgingPlayerIdx: 0,
+      finePool: 0,
+      mode: 'live' // 'live' (localStorage multi-tab / host-managed) or 'offline'
+    };
+
+    let timerInterval = null;
+
+    // ==========================================
+    // UTILITIES
+    // ==========================================
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(el._timeout);
+      el._timeout = setTimeout(() => el.classList.add('hidden'), 3000);
+    }
+
+    function generateRoomCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+      return code;
+    }
+
+    function saveRoomState() {
+      if (!state.roomCode) return;
+      localStorage.setItem('coins_game_' + state.roomCode, JSON.stringify(state));
+    }
+
+    function loadRoomState(code) {
+      const raw = localStorage.getItem('coins_game_' + code);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    }
+
+    // Derangement shuffle: ensures no player gets themselves
+    function assignTargetsDerangement(players) {
+      const n = players.length;
+      if (n < 2) return false;
+      let indices = players.map((_, i) => i);
+      let valid = false;
+      let attempts = 0;
+      while (!valid && attempts < 500) {
+        attempts++;
+        for (let i = n - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [indices[i], indices[j]] = [indices[j], indices[i]];
+        }
+        valid = indices.every((targetIdx, idx) => targetIdx !== idx);
+      }
+      if (!valid) {
+        // Guaranteed cyclic shift fallback
+        indices = players.map((_, i) => (i + 1) % n);
+      }
+      players.forEach((p, idx) => {
+        p.targetId = players[indices[idx]].id;
+      });
+      return true;
+    }
+
+    function resetToHome() {
+      clearInterval(timerInterval);
+      state.view = 'home';
+      render();
+    }
+
+    // Check URL hash/query for room code auto-join
+    window.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = params.get('room');
+      if (roomParam) {
+        state.roomCode = roomParam.toUpperCase();
+        state.view = 'player-join';
+      }
+      render();
+    });
+
+    // Listen to storage changes across browser tabs (for local multi-device/tab testing)
+    window.addEventListener('storage', (e) => {
+      if (state.roomCode && e.key === 'coins_game_' + state.roomCode && e.newValue) {
+        const synced = JSON.parse(e.newValue);
+        const keepView = state.view;
+        const keepPlayerId = state.currentPlayerId;
+        const keepQIdx = state.currentQuestionIdx;
+        state = { ...synced };
+        if (keepPlayerId) {
+          state.currentPlayerId = keepPlayerId;
+          state.currentQuestionIdx = keepQIdx;
+          if (synced.view === 'host-judge') state.view = 'host-judge';
+          else if (synced.view === 'leaderboard') state.view = 'leaderboard';
+          else if (synced.players.find(p => p.id === keepPlayerId)?.targetId) state.view = 'player-play';
+        }
+        render();
+      }
+    });
+
+    // ==========================================
+    // VIEW 1: HOME SCREEN
+    // ==========================================
+    function renderHome() {
+      return `
+        <div class="max-w-3xl mx-auto fade-in">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 md:p-8 mb-6">
+            <div class="inline-flex items-center gap-2 bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full text-xs font-bold mb-4">
+              <span>🎲 משחק היכרות קבוצתי אינטראקטיבי</span>
+            </div>
+            <h2 class="text-2xl md:text-3xl font-black text-slate-900 mb-3">איך משחקים?</h2>
+            <p class="text-slate-600 leading-relaxed mb-6">
+              כל משתתף מקבל בהגרלה שם של משתתף אחר בקבוצה ועונה על שאלות היכרות עליו.
+              לא יודעים תשובה? אפשר <strong>לקנות מידע ממשתתף אחר</strong> (לא ממי שממלאים עליו!) בעלות של <strong>מטבע 1</strong>.
+            </p>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6 text-sm">
+              <div class="bg-slate-50 border border-slate-200 rounded-xl p-4">
+                <div class="font-bold text-slate-900 mb-1">⚪ שאלה ריקה</div>
+                <div class="text-rose-600 font-extrabold">קנס 3 מטבעות</div>
+                <div class="text-xs text-slate-500 mt-1">נכנסים לקופת המשחק</div>
+              </div>
+              <div class="bg-slate-50 border border-slate-200 rounded-xl p-4">
+                <div class="font-bold text-slate-900 mb-1">❌ טעות בתשובה</div>
+                <div class="text-rose-600 font-extrabold">קנס 2 מטבעות</div>
+                <div class="text-xs text-slate-500 mt-1">אם נקנה: 1 מציג + 1 מוכר</div>
+              </div>
+              <div class="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                <div class="font-bold text-amber-900 mb-1">🏆 המנצח</div>
+                <div class="text-amber-700 font-extrabold">הכי הרבה מטבעות</div>
+                <div class="text-xs text-amber-800/80 mt-1">זוכה בכל קופת הקנסות!</div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <button onclick="startHostFlow()" class="flex flex-col items-start p-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white transition shadow-md text-right group">
+                <span class="text-2xl mb-2">🎛️</span>
+                <span class="font-extrabold text-lg group-hover:text-amber-400 transition">פתיחת חדר כמנחה (Live)</span>
+                <span class="text-xs text-slate-300 mt-1">עריכת שאלות, הוספת משתתפים, הגרלת שמות וניהול סבב ההקראה והקנסות</span>
+              </button>
+
+              <button onclick="goToPlayerJoin()" class="flex flex-col items-start p-5 rounded-2xl bg-white hover:bg-amber-50/50 text-slate-900 border-2 border-slate-200 hover:border-amber-400 transition text-right group">
+                <span class="text-2xl mb-2">📱</span>
+                <span class="font-extrabold text-lg text-slate-900">הצטרפות כשחקן / מצב אישי</span>
+                <span class="text-xs text-slate-500 mt-1">כניסה עם קוד חדר או הפעלה עצמאית מהירה בכיתה ללא תלות ברשת</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // VIEW 2: HOST SETUP & QUESTION EDITOR
+    // ==========================================
+    function startHostFlow() {
+      state.roomCode = generateRoomCode();
+      state.mode = 'live';
+      state.players = [];
+      state.finePool = 0;
+      state.view = 'host-setup';
+      saveRoomState();
+      render();
+    }
+
+    function addPlayerHost() {
+      const input = document.getElementById('new-player-name');
+      const name = input.value.trim();
+      if (!name) return;
+      if (state.players.some(p => p.name === name)) {
+        showToast('השם כבר קיים ברשימה');
+        return;
+      }
+      state.players.push({
+        id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name,
+        targetId: null,
+        coins: state.initialCoins,
+        answers: {},
+        judged: {}
+      });
+      input.value = '';
+      saveRoomState();
+      render();
+      setTimeout(() => document.getElementById('new-player-name')?.focus(), 50);
+    }
+
+    function removePlayerHost(id) {
+      state.players = state.players.filter(p => p.id !== id);
+      saveRoomState();
+      render();
+    }
+
+    function addQuestionHost() {
+      const input = document.getElementById('new-question-text');
+      const text = input.value.trim();
+      if (!text) return;
+      state.questions.push(text);
+      input.value = '';
+      saveRoomState();
+      render();
+    }
+
+    function updateQuestionText(idx, val) {
+      state.questions[idx] = val;
+      saveRoomState();
+    }
+
+    function removeQuestionHost(idx) {
+      if (state.questions.length <= 1) {
+        showToast('חייבת להישאר לפחות שאלה אחת');
+        return;
+      }
+      state.questions.splice(idx, 1);
+      saveRoomState();
+      render();
+    }
+
+    function resetDefaultQuestions() {
+      state.questions = [...DEFAULT_QUESTIONS];
+      saveRoomState();
+      render();
+      showToast('השאלות אופסו לברירת המחדל');
+    }
+
+    function updateSettingsHost() {
+      const coinsVal = parseInt(document.getElementById('setting-coins').value) || 15;
+      const timerVal = parseInt(document.getElementById('setting-timer').value) || 12;
+      state.initialCoins = Math.max(5, Math.min(100, coinsVal));
+      state.timerMinutes = Math.max(1, Math.min(60, timerVal));
+      state.timerSecondsLeft = state.timerMinutes * 60;
+      state.players.forEach(p => p.coins = state.initialCoins);
+      saveRoomState();
+      showToast('ההגדרות נשמרו');
+    }
+
+    function launchGameHost() {
+      if (state.players.length < 2) {
+        showToast('נדרשים לפחות 2 משתתפים כדי להתחיל בהגרלה');
+        return;
+      }
+      state.players.forEach(p => {
+        p.coins = state.initialCoins;
+        p.answers = {};
+        p.judged = {};
+      });
+      state.finePool = 0;
+      state.timerSecondsLeft = state.timerMinutes * 60;
+      assignTargetsDerangement(state.players);
+      state.currentPlayerId = state.players[0].id;
+      state.currentQuestionIdx = 0;
+      state.view = 'player-play';
+      saveRoomState();
+      startTimer();
+      render();
+    }
+
+    function renderHostSetup() {
+      const joinUrl = window.location.href.split('?')[0] + '?room=' + state.roomCode;
+      setTimeout(() => {
+        const qrContainer = document.getElementById('qr-code-box');
+        if (qrContainer && qrContainer.innerHTML === '') {
+          new QRCode(qrContainer, {
+            text: joinUrl,
+            width: 110,
+            height: 110,
+            colorDark: "#0f172a",
+            colorLight: "#ffffff"
+          });
+        }
+      }, 30);
+
+      return `
+        <div class="fade-in space-y-6">
+          <!-- Room Banner -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col md:flex-row items-center justify-between gap-4">
+            <div>
+              <span class="text-xs font-bold text-amber-600 uppercase tracking-wider">מסך ניהול מנחה</span>
+              <h2 class="text-2xl font-black text-slate-900 mt-0.5">קוד חדר: <span class="font-mono bg-amber-100 text-amber-900 px-3 py-0.5 rounded-lg">${state.roomCode}</span></h2>
+              <p class="text-sm text-slate-500 mt-1">המשתתפים יכולים להצטרף עצמאית עם הקוד או שתזין את שמותיהם כאן מראש.</p>
+            </div>
+            <div class="flex items-center gap-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div id="qr-code-box" class="bg-white p-1.5 rounded-lg border border-slate-200"></div>
+              <div class="text-xs text-slate-600 max-w-[160px]">
+                <div class="font-bold text-slate-900 mb-1">סריקה מהירה</div>
+                סרקו מהנייד להצטרפות ישירה לחדר המשחק
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- Left Column: Players & Settings (5 cols) -->
+            <div class="lg:col-span-5 space-y-6">
+              <!-- Game Settings -->
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+                <h3 class="font-extrabold text-lg text-slate-900 mb-4 flex items-center gap-2">
+                  <span>⚙️</span> הגדרות כלכלת המשחק
+                </h3>
+                <div class="grid grid-cols-2 gap-3 mb-3">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">מטבעות התחלה לשחקן</label>
+                    <input id="setting-coins" type="number" value="${state.initialCoins}" min="5" max="100"
+                      class="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:border-amber-500" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">זמן מילוי (דקות)</label>
+                    <input id="setting-timer" type="number" value="${state.timerMinutes}" min="1" max="60"
+                      class="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:border-amber-500" />
+                  </div>
+                </div>
+                <button onclick="updateSettingsHost()" class="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition">
+                  עדכן הגדרות
+                </button>
+              </div>
+
+              <!-- Players Registration -->
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+                <div class="flex items-center justify-between mb-3">
+                  <h3 class="font-extrabold text-lg text-slate-900 flex items-center gap-2">
+                    <span>👥</span> משתתפים במשחק (${state.players.length})
+                  </h3>
+                </div>
+                <div class="flex gap-2 mb-4">
+                  <input id="new-player-name" type="text" placeholder="הכנס שם משתתף/ת..."
+                    onkeydown="if(event.key==='Enter') addPlayerHost()"
+                    class="flex-1 px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+                  <button onclick="addPlayerHost()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-xl text-sm transition">
+                    הוסף
+                  </button>
+                </div>
+
+                ${state.players.length === 0 ? `
+                  <div class="text-center py-6 bg-slate-50 rounded-xl border border-dashed border-slate-300 text-slate-400 text-sm">
+                    עדיין לא נרשמו משתתפים. הוסף שמות למעלה או המתן להצטרפות.
+                  </div>
+                ` : `
+                  <ul class="space-y-2 max-h-64 overflow-y-auto pl-1">
+                    ${state.players.map((p, idx) => `
+                      <li class="flex items-center justify-between bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl text-sm">
+                        <div class="flex items-center gap-2.5">
+                          <span class="w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center">${idx + 1}</span>
+                          <span class="font-bold text-slate-800">${p.name}</span>
+                        </div>
+                        <button onclick="removePlayerHost('${p.id}')" class="text-slate-400 hover:text-rose-600 text-xs font-bold px-2 py-1">
+                          הסר
+                        </button>
+                      </li>
+                    `).join('')}
+                  </ul>
+                `}
+
+                <button onclick="launchGameHost()" class="w-full mt-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-base shadow-md transition flex items-center justify-center gap-2">
+                  <span>🚀 הגרל שמות והתחל משחק</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Right Column: Question Editor (7 cols) -->
+            <div class="lg:col-span-7">
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h3 class="font-extrabold text-lg text-slate-900 flex items-center gap-2">
+                      <span>📝</span> עורך שאלות המנחה (${state.questions.length} שאלות)
+                    </h3>
+                    <p class="text-xs text-slate-500">ניתן לערוך כל שאלה, למחוק או להוסיף שאלות מותאמות ליחידה/צוות</p>
+                  </div>
+                  <button onclick="resetDefaultQuestions()" class="text-xs text-slate-500 hover:text-slate-800 underline">
+                    איפוס לשאלות המקור
+                  </button>
+                </div>
+
+                <div class="space-y-2.5 max-h-[430px] overflow-y-auto pl-1 mb-4">
+                  ${state.questions.map((q, idx) => `
+                    <div class="flex items-center gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                      <span class="w-7 h-7 rounded-lg bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                        ${idx + 1}
+                      </span>
+                      <input type="text" value="${q.replace(/"/g, '&quot;')}"
+                        onchange="updateQuestionText(${idx}, this.value)"
+                        class="flex-1 bg-white px-3 py-1.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-800 focus:outline-none focus:border-amber-500" />
+                      <button onclick="removeQuestionHost(${idx})" title="מחק שאלה"
+                        class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition">
+                        🗑️
+                      </button>
+                    </div>
+                  `).join('')}
+                </div>
+
+                <div class="flex gap-2 pt-3 border-t border-slate-100">
+                  <input id="new-question-text" type="text" placeholder="הוסף שאלה חדשה למשחק..."
+                    onkeydown="if(event.key==='Enter') addQuestionHost()"
+                    class="flex-1 px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+                  <button onclick="addQuestionHost()" class="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-sm transition">
+                    + הוסף שאלה
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // VIEW 3: PLAYER JOIN / OFFLINE SETUP
+    // ==========================================
+    function goToPlayerJoin() {
+      state.view = 'player-join';
+      render();
+    }
+
+    function joinExistingRoom() {
+      const code = document.getElementById('join-room-code').value.trim().toUpperCase();
+      const playerName = document.getElementById('join-player-name').value.trim();
+      if (!code || !playerName) {
+        showToast('יש להזין קוד חדר ושם מלא');
+        return;
+      }
+      const roomData = loadRoomState(code);
+      if (!roomData) {
+        showToast('לא נמצא חדר פעיל עם הקוד הזה במכשיר זה');
+        return;
+      }
+      state = roomData;
+      let existing = state.players.find(p => p.name === playerName);
+      if (!existing) {
+        existing = {
+          id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          name: playerName,
+          targetId: null,
+          coins: state.initialCoins,
+          answers: {},
+          judged: {}
+        };
+        state.players.push(existing);
+      }
+      state.currentPlayerId = existing.id;
+      saveRoomState();
+      if (existing.targetId) {
+        state.view = 'player-play';
+      } else {
+        showToast('נרשמת לחדר! ממתין שהמנחה יזניק את המשחק...');
+      }
+      render();
+    }
+
+    function startOfflineQuickPlay() {
+      const myName = document.getElementById('offline-my-name').value.trim();
+      const targetName = document.getElementById('offline-target-name').value.trim();
+      const othersRaw = document.getElementById('offline-others').value.trim();
+
+      if (!myName || !targetName) {
+        showToast('נא להזין את שמך ואת שם המשתתף שעליו אתה ממלא');
+        return;
+      }
+
+      const otherNames = othersRaw
+        ? othersRaw.split(',').map(s => s.trim()).filter(s => s && s !== myName && s !== targetName)
+        : [];
+
+      const me = {
+        id: 'me_1',
+        name: myName,
+        targetId: 'target_1',
+        coins: state.initialCoins,
+        answers: {},
+        judged: {}
+      };
+      const target = {
+        id: 'target_1',
+        name: targetName,
+        targetId: 'me_1',
+        coins: state.initialCoins,
+        answers: {},
+        judged: {}
+      };
+      const others = otherNames.map((n, i) => ({
+        id: 'other_' + i,
+        name: n,
+        targetId: null,
+        coins: state.initialCoins,
+        answers: {},
+        judged: {}
+      }));
+
+      state.mode = 'offline';
+      state.players = [me, target, ...others];
+      state.currentPlayerId = me.id;
+      state.currentQuestionIdx = 0;
+      state.finePool = 0;
+      state.timerSecondsLeft = state.timerMinutes * 60;
+      state.view = 'player-play';
+      startTimer();
+      render();
+    }
+
+    function renderPlayerJoin() {
+      return `
+        <div class="max-w-2xl mx-auto fade-in space-y-6">
+          <!-- Option A: Join Live Room -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            <h2 class="text-xl font-black text-slate-900 mb-1">📱 הצטרפות לחדר מנחה (Live)</h2>
+            <p class="text-xs text-slate-500 mb-4">הזן את קוד החדר שמוקרן אצל המנחה ואת שמך</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">קוד חדר</label>
+                <input id="join-room-code" type="text" value="${state.roomCode}" placeholder="למשל: AB12C"
+                  class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl font-mono uppercase text-sm focus:outline-none focus:border-amber-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">השם שלך</label>
+                <input id="join-player-name" type="text" placeholder="השם שלך בקבוצה"
+                  class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+              </div>
+            </div>
+            <button onclick="joinExistingRoom()" class="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm transition">
+              הצטרף לחדר
+            </button>
+          </div>
+
+          <!-- Option B: Standalone / Classroom Offline Mode -->
+          <div class="bg-white rounded-2xl shadow-sm border-2 border-amber-200 p-6">
+            <div class="inline-block bg-amber-100 text-amber-900 text-xs font-bold px-2.5 py-0.5 rounded-full mb-2">
+              מצב מהיר ללא תלות ברשת (מומלץ לכיתה/בסיס)
+            </div>
+            <h2 class="text-xl font-black text-slate-900 mb-1">🎯 התחלה מיידית אישית</h2>
+            <p class="text-xs text-slate-500 mb-4">המנחה חילק שמות בעל-פה או בפתקים? הזן כאן את הפרטים והתחל מיד לשחק ולנהל מטבעות!</p>
+
+            <div class="space-y-3 mb-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">השם שלך *</label>
+                  <input id="offline-my-name" type="text" placeholder="למשל: דני"
+                    class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">על מי את/ה ממלא/ת? *</label>
+                  <input id="offline-target-name" type="text" placeholder="למשל: מיכל"
+                    class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">שמות שאר המשתתפים בחדר (מופרדים בפסיק – לצורך קניית תשובות)</label>
+                <input id="offline-others" type="text" placeholder="למשל: יוסי, נועה, עומר, רוני"
+                  class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-amber-500" />
+              </div>
+            </div>
+
+            <button onclick="startOfflineQuickPlay()" class="w-full py-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm shadow transition">
+              התחל למלא שאלות עכשיו ←
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // TIMER LOGIC
+    // ==========================================
+    function startTimer() {
+      clearInterval(timerInterval);
+      state.timerRunning = true;
+      timerInterval = setInterval(() => {
+        if (state.timerSecondsLeft > 0) {
+          state.timerSecondsLeft--;
+          const timerEl = document.getElementById('live-timer-display');
+          if (timerEl) timerEl.textContent = formatTime(state.timerSecondsLeft);
+        } else {
+          clearInterval(timerInterval);
+          state.timerRunning = false;
+          showToast('⏰ הזמן הסתיים! עוברים לשלב ההקראה והשיפוט');
+        }
+      }, 1000);
+    }
+
+    function formatTime(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    // ==========================================
+    // VIEW 4: PLAYER PLAY (SINGLE QUESTION + SIDEBAR + BUY HINT)
+    // ==========================================
+    function getCurrentPlayer() {
+      return state.players.find(p => p.id === state.currentPlayerId) || state.players[0];
+    }
+
+    function switchActivePlayerTab(playerId) {
+      saveCurrentAnswerText();
+      state.currentPlayerId = playerId;
+      state.currentQuestionIdx = 0;
+      render();
+    }
+
+    function saveCurrentAnswerText() {
+      const player = getCurrentPlayer();
+      if (!player) return;
+      const textarea = document.getElementById('current-answer-input');
+      if (!textarea) return;
+      const qIdx = state.currentQuestionIdx;
+      const existing = player.answers[qIdx] || { text: '', boughtFromId: null };
+      existing.text = textarea.value;
+      player.answers[qIdx] = existing;
+      saveRoomState();
+    }
+
+    function goToQuestion(idx) {
+      saveCurrentAnswerText();
+      if (idx < 0 || idx >= state.questions.length) return;
+      state.currentQuestionIdx = idx;
+      state.sidebarOpen = false;
+      render();
+    }
+
+    function buyAnswerFromPlayer() {
+      const sellerSelect = document.getElementById('buy-from-select');
+      const sellerId = sellerSelect?.value;
+      if (!sellerId) {
+        showToast('בחר משתתף שממנו קנית את המידע');
+        return;
+      }
+      const player = getCurrentPlayer();
+      const qIdx = state.currentQuestionIdx;
+      saveCurrentAnswerText();
+
+      const existing = player.answers[qIdx] || { text: '', boughtFromId: null };
+      if (existing.boughtFromId) {
+        showToast('כבר שילמת מטבע על שאלה זו – ניתן להחליף את שם המוכר ללא עלות נוספת');
+        existing.boughtFromId = sellerId;
+        player.answers[qIdx] = existing;
+        saveRoomState();
+        render();
+        return;
+      }
+
+      if (player.coins < 1) {
+        showToast('אין לך מספיק מטבעות לקניית מידע!');
+        return;
+      }
+
+      player.coins -= 1;
+      state.finePool += 1; // Coin spent goes to pot (or seller)
+      existing.boughtFromId = sellerId;
+      player.answers[qIdx] = existing;
+      saveRoomState();
+      const sellerName = state.players.find(p => p.id === sellerId)?.name || 'משתתף';
+      showToast(`🪙 שילמת מטבע 1 עבור מידע מ-${sellerName}`);
+      render();
+    }
+
+    function cancelBoughtInfo() {
+      const player = getCurrentPlayer();
+      const qIdx = state.currentQuestionIdx;
+      const existing = player.answers[qIdx];
+      if (existing && existing.boughtFromId) {
+        existing.boughtFromId = null;
+        player.coins += 1;
+        state.finePool = Math.max(0, state.finePool - 1);
+        saveRoomState();
+        showToast('הרכישה בוטלה והמטבע הוחזר');
+        render();
+      }
+    }
+
+    function finishPlayingAndStartJudging() {
+      saveCurrentAnswerText();
+      clearInterval(timerInterval);
+      state.judgingPlayerIdx = 0;
+
+      // Calculate automatic empty penalties (-3 coins per empty question)
+      state.players.forEach(p => {
+        if (state.mode === 'offline' && p.id !== state.currentPlayerId) return;
+        state.questions.forEach((_, qIdx) => {
+          const ans = p.answers[qIdx];
+          if (!ans || !ans.text || ans.text.trim() === '') {
+            p.judged[qIdx] = 'empty';
+            p.coins -= 3;
+            state.finePool += 3;
+          } else if (!p.judged[qIdx]) {
+            p.judged[qIdx] = 'correct'; // Default to correct until marked wrong during reveal
+          }
+        });
+      });
+
+      state.view = 'host-judge';
+      saveRoomState();
+      render();
+    }
+
+    function renderPlayerPlay() {
+      const player = getCurrentPlayer();
+      const target = state.players.find(p => p.id === player.targetId);
+      const qIdx = state.currentQuestionIdx;
+      const questionText = state.questions[qIdx];
+      const currentAns = player.answers[qIdx] || { text: '', boughtFromId: null };
+
+      // Eligible sellers: everyone EXCEPT current player and target player
+      const eligibleSellers = state.players.filter(p => p.id !== player.id && p.id !== player.targetId);
+
+      // Count stats
+      const answeredCount = state.questions.filter((_, i) => player.answers[i]?.text?.trim()).length;
+      const boughtCount = state.questions.filter((_, i) => player.answers[i]?.boughtFromId).length;
+
+      return `
+        <div class="fade-in">
+          <!-- Host Multi-Player Switcher Bar (if in Live mode with multiple players on same screen) -->
+          ${state.mode === 'live' && state.players.length > 1 ? `
+            <div class="bg-slate-800 text-white rounded-xl p-2.5 mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 overflow-x-auto">
+                <span class="text-xs text-slate-400 font-bold shrink-0">מעבר בין שחקנים (תצוגת מנחה/הדגמה):</span>
+                ${state.players.map(p => `
+                  <button onclick="switchActivePlayerTab('${p.id}')"
+                    class="px-3 py-1 rounded-lg text-xs font-bold transition shrink-0 ${p.id === player.id ? 'bg-amber-500 text-slate-950' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'}">
+                    ${p.name}
+                  </button>
+                `).join('')}
+              </div>
+              <button onclick="finishPlayingAndStartJudging()" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs px-3.5 py-1.5 rounded-lg transition shrink-0">
+                סיים מילוי ועבור להקראה ←
+              </button>
+            </div>
+          ` : ''}
+
+          <!-- Top Status Bar -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <button onclick="state.sidebarOpen = !state.sidebarOpen; render()" class="lg:hidden px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs">
+                ☰ שאלות (${answeredCount}/${state.questions.length})
+              </button>
+              <div>
+                <div class="text-xs text-slate-500 font-medium">את/ה (<strong class="text-slate-800">${player.name}</strong>) ממלא/ת על:</div>
+                <div class="text-xl font-black text-indigo-700 flex items-center gap-2">
+                  <span>🎯 ${target ? target.name : 'לא הוגרל'}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3">
+              <div class="bg-slate-100 px-3.5 py-2 rounded-xl text-center">
+                <div class="text-[11px] text-slate-500 font-bold">זמן נותר</div>
+                <div id="live-timer-display" class="font-mono font-extrabold text-slate-900 text-base">${formatTime(state.timerSecondsLeft)}</div>
+              </div>
+
+              <div class="bg-amber-50 border border-amber-300 px-4 py-2 rounded-xl text-center coin-glow">
+                <div class="text-[11px] text-amber-800 font-bold">המטבעות שלי</div>
+                <div class="font-black text-amber-600 text-lg">🪙 ${player.coins}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Main Play Grid: Side Question Menu + Active Question Card -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+            <!-- Side Navigation Menu (4 cols on desktop, toggleable drawer on mobile) -->
+            <aside class="${state.sidebarOpen ? 'block' : 'hidden'} lg:block lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+              <div class="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
+                <h3 class="font-extrabold text-sm text-slate-900">תפריט שאלות (${answeredCount}/${state.questions.length})</h3>
+                <span class="text-xs text-slate-500">קנויות: ${boughtCount}</span>
+              </div>
+
+              <div class="space-y-1.5 max-h-[420px] overflow-y-auto pl-1">
+                ${state.questions.map((q, idx) => {
+                  const ans = player.answers[idx];
+                  const isFilled = ans && ans.text && ans.text.trim() !== '';
+                  const isBought = ans && ans.boughtFromId;
+                  const isCurrent = idx === qIdx;
+
+                  let badge = '<span class="w-2.5 h-2.5 rounded-full bg-slate-300 shrink-0" title="ריק (קנס 3)"></span>';
+                  if (isBought) badge = '<span class="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" title="נקנה ממישהו"></span>';
+                  else if (isFilled) badge = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" title="מולא"></span>';
+
+                  return `
+                    <button onclick="goToQuestion(${idx})"
+                      class="w-full text-right px-3 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 transition ${
+                        isCurrent
+                          ? 'bg-slate-900 text-white font-bold shadow-sm'
+                          : 'hover:bg-slate-50 text-slate-700 border border-transparent hover:border-slate-200'
+                      }">
+                      <div class="flex items-center gap-2 truncate">
+                        ${badge}
+                        <span class="truncate">${idx + 1}. ${q}</span>
+                      </div>
+                      ${isBought ? '<span class="text-[10px] bg-amber-500/20 text-amber-600 px-1.5 py-0.5 rounded font-bold shrink-0">🪙 נקנה</span>' : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <span class="flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></i> מולא</span>
+                <span class="flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block"></i> נקנה</span>
+                <span class="flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-slate-300 inline-block"></i> ריק (-3)</span>
+              </div>
+            </aside>
+
+            <!-- Active Single Question Card (8 cols) -->
+            <div class="lg:col-span-8 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <div class="flex items-center justify-between mb-4">
+                <span class="bg-indigo-50 text-indigo-700 font-extrabold text-xs px-3 py-1 rounded-full">
+                  שאלה ${qIdx + 1} מתוך ${state.questions.length}
+                </span>
+                ${currentAns.boughtFromId ? `
+                  <span class="bg-amber-100 text-amber-900 font-bold text-xs px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <span>🪙 מידע נקנה מ: ${state.players.find(p => p.id === currentAns.boughtFromId)?.name || 'משתתף'}</span>
+                    <button onclick="cancelBoughtInfo()" class="text-rose-600 hover:underline mr-1">(בטל)</button>
+                  </span>
+                ` : ''}
+              </div>
+
+              <h2 class="text-xl md:text-2xl font-black text-slate-900 mb-4 leading-snug">
+                ${questionText}
+              </h2>
+
+              <div class="mb-5">
+                <label class="block text-xs font-bold text-slate-500 mb-1.5">התשובה שלך על ${target ? target.name : ''}:</label>
+                <textarea id="current-answer-input" rows="3" placeholder="כתוב כאן את התשובה... (השארת שאלה ריקה גוררת קנס של 3 מטבעות!)"
+                  class="w-full p-3.5 border-2 border-slate-200 rounded-xl text-base text-slate-900 focus:outline-none focus:border-indigo-500 transition">${currentAns.text || ''}</textarea>
+              </div>
+
+              <!-- Buy Answer Market Box -->
+              <div class="bg-amber-50/70 border border-amber-200 rounded-xl p-4 mb-6">
+                <div class="flex items-start justify-between gap-2 mb-2.5">
+                  <div>
+                    <h4 class="font-extrabold text-sm text-amber-950 flex items-center gap-1.5">
+                      <span>🤝</span> לא בטוח/ה? קנה תשובה ממשתתף אחר (עלות: 1 🪙)
+                    </h4>
+                    <p class="text-xs text-amber-800/80 mt-0.5">
+                      אסור לקנות מ-<strong>${target ? target.name : ''}</strong>! אם המידע שתקנה יתברר כשגוי – הקנס (2 מטבעות) יתחלק 1 עליך ו-1 על המוכר.
+                    </p>
+                  </div>
+                </div>
+
+                ${eligibleSellers.length > 0 ? `
+                  <div class="flex flex-col sm:flex-row gap-2">
+                    <select id="buy-from-select" class="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-800 focus:outline-none">
+                      <option value="">-- בחר ממי קנית את התשובה --</option>
+                      ${eligibleSellers.map(s => `
+                        <option value="${s.id}" ${currentAns.boughtFromId === s.id ? 'selected' : ''}>${s.name}</option>
+                      `).join('')}
+                    </select>
+                    <button onclick="buyAnswerFromPlayer()" class="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-xl text-sm transition shrink-0">
+                      ${currentAns.boughtFromId ? 'עדכן מוכר' : 'שלם מטבע 1 וקנה 🪙'}
+                    </button>
+                  </div>
+                ` : `
+                  <div class="text-xs text-amber-800 font-medium">
+                    (לא הוזנו שמות משתתפים נוספים בחדר לקניית מידע)
+                  </div>
+                `}
+              </div>
+
+              <!-- Navigation Buttons -->
+              <div class="flex items-center justify-between pt-4 border-t border-slate-100">
+                <button onclick="goToQuestion(${qIdx - 1})" ${qIdx === 0 ? 'disabled' : ''}
+                  class="px-5 py-2.5 rounded-xl font-bold text-sm transition ${
+                    qIdx === 0
+                      ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                      : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                  }">
+                  → הקודם
+                </button>
+
+                ${qIdx < state.questions.length - 1 ? `
+                  <button onclick="goToQuestion(${qIdx + 1})"
+                    class="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm transition shadow">
+                    שמור והבא ←
+                  </button>
+                ` : `
+                  <button onclick="finishPlayingAndStartJudging()"
+                    class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm transition shadow-md">
+                    סיום ומעבר להקראה ושיפוט 🏆
+                  </button>
+                `}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // VIEW 5: REVEAL & JUDGING MODE
+    // ==========================================
+    function setAnswerJudgment(playerId, qIdx, status) {
+      const player = state.players.find(p => p.id === playerId);
+      if (!player) return;
+      const prevStatus = player.judged[qIdx];
+      if (prevStatus === status || prevStatus === 'empty') return;
+
+      const ans = player.answers[qIdx];
+      const seller = ans?.boughtFromId ? state.players.find(p => p.id === ans.boughtFromId) : null;
+
+      // Revert previous penalty if switching from wrong -> correct
+      if (prevStatus === 'wrong') {
+        if (seller) {
+          player.coins += 1;
+          seller.coins += 1;
+          state.finePool = Math.max(0, state.finePool - 2);
+        } else {
+          player.coins += 2;
+          state.finePool = Math.max(0, state.finePool - 2);
+        }
+      }
+
+      // Apply penalty if switching from correct -> wrong
+      if (status === 'wrong') {
+        if (seller) {
+          player.coins -= 1;
+          seller.coins -= 1;
+          state.finePool += 2;
+          showToast(`❌ טעות! קנס התחלק: 1 🪙 מ-${player.name} ו-1 🪙 מ-${seller.name}`);
+        } else {
+          player.coins -= 2;
+          state.finePool += 2;
+          showToast(`❌ טעות! ירדו 2 🪙 מ-${player.name} לקופה`);
+        }
+      }
+
+      player.judged[qIdx] = status;
+      saveRoomState();
+      render();
+    }
+
+    function nextJudgingPlayer() {
+      const activePlayers = state.mode === 'offline'
+        ? [getCurrentPlayer()]
+        : state.players;
+
+      if (state.judgingPlayerIdx < activePlayers.length - 1) {
+        state.judgingPlayerIdx++;
+        render();
+      } else {
+        state.view = 'leaderboard';
+        saveRoomState();
+        render();
+      }
+    }
+
+    function renderHostJudge() {
+      const activePlayers = state.mode === 'offline'
+        ? [getCurrentPlayer()]
+        : state.players;
+
+      const presenter = activePlayers[state.judgingPlayerIdx] || activePlayers[0];
+      const subject = state.players.find(p => p.id === presenter.targetId);
+
+      return `
+        <div class="max-w-4xl mx-auto fade-in space-y-6">
+          <!-- Top Reveal Banner -->
+          <div class="bg-slate-900 text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+            <div>
+              <span class="text-xs font-bold text-amber-400">שלב ההקראה והשיפוט (${state.judgingPlayerIdx + 1} מתוך ${activePlayers.length})</span>
+              <h2 class="text-2xl font-black mt-0.5">
+                <span class="text-amber-400">${presenter.name}</span> מקריא/ה על <span class="underline decoration-amber-400">${subject ? subject.name : ''}</span>
+              </h2>
+              <p class="text-xs text-slate-300 mt-1">
+                ${subject ? subject.name : 'הנחקר/ת'} קובע/ת לכל תשובה אם היא נכונה או שגויה. הקנסות עוברים אוטומטית לקופה!
+              </p>
+            </div>
+
+            <div class="flex items-center gap-3">
+              <div class="bg-slate-800 border border-slate-700 px-4 py-2 rounded-xl text-center">
+                <div class="text-[11px] text-slate-400">יתרת ${presenter.name}</div>
+                <div class="font-black text-amber-400 text-lg">🪙 ${presenter.coins}</div>
+              </div>
+              <div class="bg-amber-500 text-slate-950 px-4 py-2 rounded-xl text-center">
+                <div class="text-[11px] font-bold">קופת הקנסות</div>
+                <div class="font-black text-lg">💰 ${state.finePool}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Answers List for Judging -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 divide-y divide-slate-100">
+            ${state.questions.map((q, idx) => {
+              const ans = presenter.answers[idx] || { text: '', boughtFromId: null };
+              const status = presenter.judged[idx] || 'correct';
+              const seller = ans.boughtFromId ? state.players.find(p => p.id === ans.boughtFromId) : null;
+
+              return `
+                <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  status === 'empty' ? 'bg-rose-50/40' : status === 'wrong' ? 'bg-rose-50/70' : ''
+                }">
+                  <div class="flex-1">
+                    <div class="text-xs font-bold text-slate-400 mb-0.5">שאלה ${idx + 1}: ${q}</div>
+                    <div class="text-base font-extrabold text-slate-900">
+                      ${status === 'empty'
+                        ? '<span class="text-rose-600 italic">— הושארה ריקה (קנס אוטומטי: 3 🪙) —</span>'
+                        : ans.text}
+                    </div>
+                    ${seller ? `
+                      <div class="inline-flex items-center gap-1 mt-1 text-xs bg-amber-100 text-amber-900 px-2.5 py-0.5 rounded-md font-bold">
+                        🪙 מידע נקנה מ-${seller.name} ${status === 'wrong' ? '(קנס 1+1 הופעל!)' : ''}
+                      </div>
+                    ` : ''}
+                  </div>
+
+                  <div class="flex items-center gap-2 shrink-0">
+                    ${status === 'empty' ? `
+                      <span class="px-3 py-1.5 rounded-lg bg-rose-100 text-rose-700 font-extrabold text-xs">
+                        קנס 3 🪙
+                      </span>
+                    ` : `
+                      <button onclick="setAnswerJudgment('${presenter.id}', ${idx}, 'correct')"
+                        class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition ${
+                          status === 'correct'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }">
+                        ✅ נכון
+                      </button>
+                      <button onclick="setAnswerJudgment('${presenter.id}', ${idx}, 'wrong')"
+                        class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition ${
+                          status === 'wrong'
+                            ? 'bg-rose-600 text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }">
+                        ❌ טעות (-2 🪙)
+                      </button>
+                    `}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="flex justify-end">
+            <button onclick="nextJudgingPlayer()" class="px-7 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-base shadow-md transition">
+              ${state.judgingPlayerIdx < activePlayers.length - 1 ? 'למשתתף הבא בהקראה ←' : 'לסיכום המשחק וחלוקת הקופה 🏆'}
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // VIEW 6: LEADERBOARD & JACKPOT WINNER
+    // ==========================================
+    function renderLeaderboard() {
+      const sorted = [...state.players].sort((a, b) => b.coins - a.coins);
+      const winner = sorted[0];
+      const totalWithJackpot = (winner?.coins || 0) + state.finePool;
+
+      return `
+        <div class="max-w-3xl mx-auto fade-in space-y-6">
+          <div class="bg-gradient-to-br from-slate-900 via-slate-800 to-amber-950 text-white rounded-3xl p-8 text-center shadow-xl">
+            <div class="text-5xl mb-3">🏆</div>
+            <div class="text-amber-400 font-extrabold text-sm tracking-wide uppercase mb-1">המנצח/ת הגדול/ה של המשחק</div>
+            <h2 class="text-3xl md:text-4xl font-black mb-2">${winner ? winner.name : ''}</h2>
+            <p class="text-slate-300 text-sm mb-6">
+              נשאר/ה עם <strong>${winner ? winner.coins : 0}</strong> מטבעות + זוכה בכל קופת הקנסות (<strong>${state.finePool}</strong> מטבעות)!
+            </p>
+            <div class="inline-flex items-center gap-3 bg-amber-500 text-slate-950 px-6 py-3 rounded-2xl font-black text-2xl shadow-lg">
+              <span>סה"כ זכייה: 🪙 ${totalWithJackpot}</span>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            <h3 class="font-extrabold text-lg text-slate-900 mb-4">טבלת דירוג מטבעות סופית</h3>
+            <div class="space-y-2.5">
+              ${sorted.map((p, idx) => `
+                <div class="flex items-center justify-between p-3.5 rounded-xl border ${
+                  idx === 0 ? 'bg-amber-50 border-amber-300' : 'bg-slate-50 border-slate-200'
+                }">
+                  <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-full font-black text-sm flex items-center justify-center ${
+                      idx === 0 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200 text-slate-700'
+                    }">
+                      ${idx + 1}
+                    </span>
+                    <div>
+                      <div class="font-extrabold text-slate-900">${p.name}</div>
+                      <div class="text-xs text-slate-500">
+                        ${idx === 0 ? `כולל קופת קנסות (+${state.finePool} 🪙)` : 'יתרה אישית בסיום'}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="font-black text-lg ${idx === 0 ? 'text-amber-700' : 'text-slate-800'}">
+                    🪙 ${idx === 0 ? p.coins + state.finePool : p.coins}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="mt-6 pt-4 border-t border-slate-100 flex justify-center">
+              <button onclick="resetToHome()" class="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm transition">
+                משחק חדש / חזרה למסך הראשי
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // MAIN RENDER LOOP
+    // ==========================================
+    function render() {
+      const app = document.getElementById('app');
+      switch (state.view) {
+        case 'home':
+          app.innerHTML = renderHome();
+          break;
+        case 'host-setup':
+          app.innerHTML = renderHostSetup();
+          break;
+        case 'player-join':
+          app.innerHTML = renderPlayerJoin();
+          break;
+        case 'player-play':
+          app.innerHTML = renderPlayerPlay();
+          break;
+        case 'host-judge':
+          app.innerHTML = renderHostJudge();
+          break;
+        case 'leaderboard':
+          app.innerHTML = renderLeaderboard();
+          break;
+        default:
+          app.innerHTML = renderHome();
+      }
+    }
+  </script>
+</body>
+</html>
