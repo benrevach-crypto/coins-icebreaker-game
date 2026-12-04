@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>העמקת היכרות – משחק מטבעות | ביסל״ם</title>
+  <meta name="description" content="משחק היכרות קבוצתי אינטראקטיבי לסדנאות וצוותים – העמקת היכרות ודינמיקה קבוצתית." />
+  <meta property="og:title" content="העמקת היכרות – משחק מטבעות" />
+  <meta property="og:description" content="משחק היכרות קבוצתי אינטראקטיבי לסדנאות וצוותים." />
+  <meta property="og:image" content="assets/bislam-logo.png" />
+  <link rel="icon" type="image/png" href="assets/bislam-logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&family=Rubik:wght@600;700;800;900&display=swap&subset=hebrew" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+</head>
+<body>
+  <div id="offline-banner" class="connection-banner hidden" role="status" aria-live="polite">
+    <span>מנותק מהרשת – מנסה להתחבר מחדש. ההקלדה נשמרת מקומית.</span>
+  </div>
+
+  <header class="top-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <img src="assets/bislam-logo.png" alt="ביסל״ם" class="brand-logo" width="107" height="40" />
+        <div class="brand-titles">
+          <h1 class="brand-title">העמקת היכרות – משחק מטבעות</h1>
+          <p class="brand-subtitle">בית־הספר לפיתוח מנהיגות • משחק היכרות קבוצתי</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="btn-home" type="button" class="btn btn-ghost" aria-label="חזרה למסך הראשי">
+          מסך ראשי
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app" class="container main-content" tabindex="-1"></main>
+
+  <div id="sheet-backdrop" class="sheet-backdrop hidden" aria-hidden="true"></div>
+  <div id="buy-sheet" class="bottom-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="buy-sheet-title"></div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/ui.js"></script>
+</body>
+</html>
