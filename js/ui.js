@@ -1026,7 +1026,10 @@ function attachEvents() {
 
   document.getElementById("btn-close-room")?.addEventListener("click", async () => {
     if (!isHost()) return;
-    await syncService.setValue(appState.roomCode, "closed", true);
+    const closingCode = appState.roomCode;
+    await syncService.setValue(closingCode, "closed", true);
+    // Cleanup: let players see "closed", then delete the room data (host-only by the rules).
+    setTimeout(() => { syncService.removeValue(closingCode, "").catch(() => {}); }, 5000);
     appState.view = "home";
     clearSession();
     render();
